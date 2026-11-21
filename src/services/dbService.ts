@@ -9,6 +9,8 @@ const client = createDatabaseClient(local, chrome);
 
 export const updateBookmark = client.updateBookmark;
 export const saveOrUpdateBookmarkByUrl = client.saveOrUpdateBookmarkByUrl;
+export const previewAutoOrganization = client.previewAutoOrganization;
+export const applyAutoOrganization = client.applyAutoOrganization;
 export const deleteBookmark = client.deleteBookmark;
 export const deleteBookmarkByUrl = client.deleteBookmarkByUrl;
 export const countBookmarks = client.countBookmarks;

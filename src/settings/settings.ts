@@ -12,6 +12,7 @@ import {
 
 import {exportDatabase, importDatabaseReplace, normalizeLegacyIconsToBase64} from '../services/dbMaintenanceService';
 import { rebuildEmbeddingIndex } from '../services/embeddingIndexService';
+import { bindOrganizationDialog } from './organizationDialog';
 import { DEFAULT_POPUP_SHORTCUT, DEFAULT_SIDE_PANEL_SHORTCUT, normalizeShortcut, shortcutFromKeyboardEvent } from '../services/shortcutService';
 
 import {
@@ -86,7 +87,6 @@ let $closePageBtn;
 let $dbExportBtn;
 let $dbImportBtn;
 let $dbImportInput;
-let $openLanceDbDemoBtn;
 let $bookmarkImportChromeBtn;
 let $bookmarkImportJsonBtn;
 let $bookmarkImportHtmlBtn;
@@ -107,6 +107,9 @@ let $embeddingRebuildCount;
 $(document).ready(async () => {
   cacheDom();
   bindEvents();
+  bindOrganizationDialog(() => {
+    void chrome.runtime.sendMessage({ type: 'vectormark-organization-applied' }).catch(() => {});
+  });
   await loadSettings();
   setStatus('Settings ready.', false);
 });
@@ -122,7 +125,6 @@ function cacheDom() {
   $dbExportBtn = $('#db-export-btn');
   $dbImportBtn = $('#db-import-btn');
   $dbImportInput = $('#db-import-input');
-  $openLanceDbDemoBtn = $('#open-lancedb-demo-btn');
   $bookmarkImportChromeBtn = $('#bookmark-import-chrome-btn');
   $bookmarkImportJsonBtn = $('#bookmark-import-json-btn');
   $bookmarkImportHtmlBtn = $('#bookmark-import-html-btn');
@@ -204,7 +206,6 @@ function bindEvents() {
   $dbExportBtn.on('click', handleDbExport);
   $dbImportBtn.on('click', () => $dbImportInput.trigger('click'));
   $dbImportInput.on('change', handleDbImportChange);
-  $openLanceDbDemoBtn.on('click', openLanceDbDemo);
 
   $bookmarkImportChromeBtn.on('click', handleChromeBookmarkImport);
   $bookmarkImportJsonBtn.on('click', () => $bookmarkJsonInput.trigger('click'));
@@ -448,7 +449,6 @@ function setSettingsBusy(isBusy) {
   $openNewTabToggle.prop('disabled', isBusy);
   $pageSizeSelect.prop('disabled', isBusy);
   $iconStorageModeSelect.prop('disabled', isBusy);
-  $openLanceDbDemoBtn.prop('disabled', isBusy);
   $embeddingProviderSelect.prop('disabled', isBusy);
   $semanticSearchToggle.prop('disabled', isBusy);
   $embeddingLocalModelInput.prop('disabled', isBusy || state.embeddingProvider === 'openai');
@@ -499,25 +499,6 @@ async function handleEmbeddingRebuild() {
     updateEmbeddingRebuildProgress('Embedding index rebuild failed.', 0, 0);
   } finally {
     setSettingsBusy(false);
-  }
-}
-
-function openLanceDbDemo() {
-  const demoPath = 'test_documents/test.html';
-  const demoUrl = typeof chrome !== 'undefined' && chrome?.runtime?.getURL
-    ? chrome.runtime.getURL(demoPath)
-    : new URL(`../${demoPath}`, window.location.href).href;
-
-  try {
-    if (typeof chrome !== 'undefined' && chrome?.tabs?.create) {
-      chrome.tabs.create({ url: demoUrl });
-    } else {
-      window.open(demoUrl, '_blank', 'noopener');
-    }
-    setStatus('Opening VecLite demo...', false);
-  } catch (error) {
-    console.error('Failed to open VecLite demo:', error);
-    setStatus('Failed to open VecLite demo.', true);
   }
 }
 

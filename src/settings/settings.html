@@ -78,6 +78,21 @@
     </section>
 
     <section class="vm-settings-card">
+      <h2 class="title is-5">Organize bookmarks and folders</h2>
+      <p id="organize-scope" class="vm-settings-note mb-3"></p>
+      <div class="vm-settings-field">
+        <label class="vm-settings-checkbox">
+          <input id="organize-allow-new-folders" type="checkbox" />
+          <span>Suggest new folders</span>
+        </label>
+      </div>
+      <div class="vm-settings-actions">
+        <button id="organize-btn" class="button is-link is-light" type="button">Preview moves</button>
+      </div>
+      <p id="organize-result" class="vm-settings-note" role="status"></p>
+    </section>
+
+    <section class="vm-settings-card">
       <h2 class="title is-5">Database</h2>
       <div class="vm-settings-actions">
         <button id="db-export-btn" class="button is-link is-light" type="button">
@@ -151,18 +166,6 @@
     </section>
 
     <section class="vm-settings-card">
-      <h2 class="title is-5">VecLite Demo</h2>
-      <p class="vm-settings-note">Open the test_documents notes demo with ULID records, local embeddings, and semantic search.</p>
-      <div class="vm-settings-actions">
-        <button id="open-lancedb-demo-btn" class="button is-info is-light" type="button">
-          <span class="icon"><i class="fas fa-flask"></i></span>
-          <span>Open VecLite Demo</span>
-        </button>
-      </div>
-      <p class="vm-settings-note">Demo data is stored in VectorMarkLanceTest only and does not touch bookmarks.</p>
-    </section>
-
-    <section class="vm-settings-card">
       <h2 class="title is-5">Import Bookmarks</h2>
       <div class="vm-settings-actions">
         <button id="bookmark-import-chrome-btn" class="button is-info is-light" type="button">
@@ -184,6 +187,25 @@
 
     <p id="settings-status" class="vm-settings-status" aria-live="polite"></p>
   </main>
+
+  <dialog id="organize-dialog" class="vm-organize-dialog" aria-labelledby="organize-title">
+    <header class="vm-organize-head">
+      <h3 id="organize-title">Organize bookmarks and folders</h3>
+    </header>
+    <div class="vm-organize-body">
+      <p id="organize-status" role="status"></p>
+      <div id="organize-progress" class="vm-organize-progress" hidden>
+        <progress id="organize-progress-bar" max="100" value="0" aria-labelledby="organize-status"></progress>
+        <p><span class="vm-organize-spinner" aria-hidden="true"></span><span id="organize-progress-detail"></span></p>
+      </div>
+      <div id="organize-moves"></div>
+    </div>
+    <footer class="vm-organize-foot">
+      <button id="organize-refresh" class="button is-small" type="button">Refresh</button>
+      <button id="organize-cancel" class="button is-small is-light" type="button">Cancel</button>
+      <button id="organize-apply" class="button is-small is-link" type="button">Apply selected</button>
+    </footer>
+  </dialog>
 
   <script type="module" src="settings.ts"></script>
 </body>

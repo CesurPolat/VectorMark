@@ -57,13 +57,16 @@ async function getLocalExtractor(settings: Settings) {
   const modelUrl = configureTransformerEnv(settings);
 
   if (!localExtractorCache.has(modelUrl)) {
-    localExtractorCache.set(modelUrl, pipeline('feature-extraction', modelUrl));
+    localExtractorCache.set(modelUrl, pipeline('feature-extraction', modelUrl).catch(error => {
+      localExtractorCache.delete(modelUrl);
+      throw error;
+    }));
   }
 
   return localExtractorCache.get(modelUrl);
 }
 
-function splitEmbeddingOutput(output: any, expectedCount: number): EmbedResult {
+function splitEmbeddingOutput(output: { data?: ArrayLike<number>; dims?: readonly number[] }, expectedCount: number): EmbedResult {
   const rawData = Array.from(output?.data ?? []);
   const dims = Array.isArray(output?.dims) ? output.dims : null;
 

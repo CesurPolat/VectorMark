@@ -84,7 +84,41 @@ export interface SearchBookmarksPageResult {
 export interface SaveOrUpdateBookmarkResult {
   bookmarkId: string;
   action: 'created' | 'updated';
+  folderId: string | null;
 }
+
+export interface OrganizationScope {
+  folderId: string | null;
+  selectedBookmarkIds: string[];
+  selectedFolderIds: string[];
+}
+
+export interface OrganizationMove {
+  kind: 'bookmark' | 'folder';
+  id: string;
+  label: string;
+  sourcePath: string[];
+  destination: { folderId: string } | { newFolderKey: string };
+  destinationPath: string[];
+}
+
+export interface OrganizationFolder {
+  key: string;
+  name: string;
+  parentId: string | null;
+}
+
+export interface OrganizationPreview {
+  revision: string;
+  moves: OrganizationMove[];
+  newFolders: OrganizationFolder[];
+}
+
+export type OrganizationProgress =
+  | { stage: 'reading' | 'preparing' | 'validating' | 'saving' }
+  | { stage: 'embedding' | 'matching' | 'grouping' | 'moving'; processed: number; total: number };
+
+export type OrganizationProgressListener = (progress: OrganizationProgress) => void;
 
 export interface NormalizeIconsProgress {
   stage: 'start' | 'convert' | 'merge' | 'done';

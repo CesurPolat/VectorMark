@@ -21,6 +21,7 @@ interface SourceTabContext {
 }
 
 let selectedFolderId: string | null = null;
+let hasExplicitFolderSelection = false;
 
 function normalizeId(value: unknown): string | null {
   if (value === null || value === undefined) {
@@ -37,6 +38,7 @@ $(document).ready(async function () {
 
   $("#title-input").val(source.title);
   $("#icon-img").attr("src", source.favIconUrl);
+  let initialSave: Promise<void>;
 
   if (chrome.extension.inIncognitoContext && chrome.runtime.getManifest().browser_specific_settings) {
     $('<p class="help mx-3" role="note"></p>')
@@ -51,6 +53,7 @@ $(document).ready(async function () {
     }
 
     try {
+      await initialSave;
       await saveBookmark(currentUrl, source.favIconUrl);
       markAsSaved();
 
@@ -62,6 +65,7 @@ $(document).ready(async function () {
 
   $("#remove-btn").click(async function () {
     try {
+      await initialSave.catch(() => {});
       await deleteBookmarkByUrl(currentUrl);
     } catch (error) {
       console.error('Error removing bookmark:', error);
@@ -81,6 +85,7 @@ $(document).ready(async function () {
     const id = $(this).data("id");
     const name = $(this).find("span:last").text();
 
+    hasExplicitFolderSelection = true;
     selectedFolderId = (id === "null" || id === null) ? null : normalizeId(id);
 
     // Update UI
@@ -109,10 +114,10 @@ $(document).ready(async function () {
 
   // Attach controls before touching storage so a database failure cannot leave
   // the popup (especially its sidebar button) without event handlers.
-  try {
+  initialSave = (async () => {
     const existing = await getBookmarkByUrl(currentUrl);
     if (existing) {
-      selectedFolderId = existing.folderId;
+      if (!hasExplicitFolderSelection) selectedFolderId = existing.folderId;
       $("#title-input").val(existing.title);
     }
     await populateFolders();
@@ -120,6 +125,9 @@ $(document).ready(async function () {
       await saveBookmark(currentUrl, source.favIconUrl);
       markAsSaved();
     }
+  })();
+  try {
+    await initialSave;
   } catch (error) {
     console.error('Could not initialize bookmark storage:', error);
     $('<p class="notification is-warning m-3" role="alert"></p>')
@@ -210,12 +218,18 @@ async function saveBookmark(url: string, data: string): Promise<void> {
     skipPageHtmlLookup: true
   });
 
-  await saveOrUpdateBookmarkByUrl(
+  const autoPlace = !hasExplicitFolderSelection;
+  const result = await saveOrUpdateBookmarkByUrl(
     getInputValue('#title-input'),
     url,
-    selectedFolderId,
-    iconPayload
+    autoPlace ? null : selectedFolderId,
+    iconPayload,
+    { autoPlace }
   );
+  if (!hasExplicitFolderSelection && selectedFolderId !== result.folderId) {
+    selectedFolderId = result.folderId;
+    await populateFolders();
+  }
 }
 
 function markAsSaved(): void {

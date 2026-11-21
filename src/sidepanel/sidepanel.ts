@@ -213,6 +213,13 @@ const state: SidepanelState = {
 $(document).ready(async () => {
   cacheDom();
   bindEvents();
+  const settingsUrl = chrome.runtime.getURL(chrome.runtime.getManifest().options_page);
+  chrome.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type !== 'vectormark-organization-applied' || sender.id !== chrome.runtime.id
+      || sender.url?.split('?')[0] !== settingsUrl) return;
+    clearMultiSelection();
+    void loadFolders().then(loadBookmarks);
+  });
   await loadAll();
 });
 
@@ -2146,11 +2153,12 @@ function closeDrawer(skipRender = false) {
 }
 
 async function openSettingsPage() {
-  const settingsUrl = chrome?.runtime?.getURL
-    ? chrome.runtime.getURL('settings/settings.html')
-    : '../settings/settings.html';
+  const settingsUrl = new URL(chrome.runtime.getURL(chrome.runtime.getManifest().options_page));
+  if (state.currentFolderId) settingsUrl.searchParams.set('organizeFolder', state.currentFolderId);
+  state.selectedBookmarkIds.forEach(id => settingsUrl.searchParams.append('organizeBookmark', id));
+  state.selectedFolderIds.forEach(id => settingsUrl.searchParams.append('organizeSelectedFolder', id));
 
-  if (chrome?.runtime?.openOptionsPage) {
+  if (!settingsUrl.search && chrome.runtime.openOptionsPage) {
     try {
       await new Promise<void>((resolve, reject) => {
         chrome.runtime.openOptionsPage(() => {
@@ -2174,7 +2182,7 @@ async function openSettingsPage() {
   if (chrome?.tabs?.create) {
     try {
       await new Promise<void>((resolve, reject) => {
-        chrome.tabs.create({ url: settingsUrl, active: true }, () => {
+        chrome.tabs.create({ url: settingsUrl.href, active: true }, () => {
           const runtimeError = chrome.runtime?.lastError;
 
           if (runtimeError) {
@@ -2192,7 +2200,7 @@ async function openSettingsPage() {
     }
   }
 
-  window.location.href = settingsUrl;
+  window.location.href = settingsUrl.href;
 }
 
 async function toggleFullscreenMode() {

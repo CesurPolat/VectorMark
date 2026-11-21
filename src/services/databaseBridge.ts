@@ -1,4 +1,5 @@
 const DATABASE_MESSAGE = 'vectormark-database-request';
+const DATABASE_PROGRESS = 'vectormark-database-progress';
 
 export function createDatabaseClient<T extends Record<string, any>>(local: T, api: typeof chrome): T {
   const privateFirefox = api.runtime.getManifest().browser_specific_settings != null
@@ -9,7 +10,19 @@ export function createDatabaseClient<T extends Record<string, any>>(local: T, ap
     get(target, method: string) {
       if (typeof target[method] !== 'function') return target[method];
       return (...args: unknown[]) => new Promise((resolve, reject) => {
-        api.runtime.sendMessage({ type: DATABASE_MESSAGE, method, args }, response => {
+        const onProgress = args.at(-1);
+        const progressId = typeof onProgress === 'function' ? crypto.randomUUID() : undefined;
+        const handleProgress: Parameters<typeof api.runtime.onMessage.addListener>[0] = (message, sender) => {
+          if (sender.id === api.runtime.id && message?.type === DATABASE_PROGRESS && message.progressId === progressId) {
+            if (typeof onProgress === 'function') onProgress(message.progress);
+          }
+        };
+        if (progressId) {
+          args.pop();
+          api.runtime.onMessage.addListener(handleProgress);
+        }
+        api.runtime.sendMessage({ type: DATABASE_MESSAGE, method, args, progressId }, response => {
+          if (progressId) api.runtime.onMessage.removeListener(handleProgress);
           const transportError = api.runtime.lastError;
           if (transportError) {
             reject(new Error(transportError.message || 'Database background is unavailable.'));
@@ -35,7 +48,15 @@ export function registerDatabaseBridge(local: Record<string, any>, api: typeof c
       return;
     }
 
-    Promise.resolve().then(() => local[message.method](...message.args)).then(
+    const args = [...message.args];
+    if (typeof message.progressId === 'string' && message.progressId) {
+      args.push((progress: unknown) => {
+        api.runtime.sendMessage({ type: DATABASE_PROGRESS, progressId: message.progressId, progress }, () => {
+          void api.runtime.lastError;
+        });
+      });
+    }
+    Promise.resolve().then(() => local[message.method](...args)).then(
       value => sendResponse({ ok: true, value: value ?? null }),
       error => sendResponse({ ok: false, error:
         error?.name === 'DatabaseClosedError' || error?.name === 'InvalidStateError'

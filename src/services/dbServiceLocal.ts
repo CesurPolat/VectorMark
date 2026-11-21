@@ -5,7 +5,12 @@ import {
   resolveBookmarkIconPayload,
   resolveBookmarkIconData
 } from './iconService';
-import { getSettings } from './settingsService';
+import { getDefaultSettings, getSettings } from './settingsService';
+import { getEmbeddingProvider } from './embeddingService';
+import {
+  buildOrganizationPreview, findBestFolder, folderLineage, folderNameKey,
+  getOrganizationSources, organizationRevision
+} from './autoOrganization';
 import {
   upsertBookmarkEmbedding,
   deleteBookmarkEmbedding,
@@ -13,7 +18,14 @@ import {
 } from './embeddingIndexService';
 import type {
   BookmarkRecord,
-  QueryOptions
+  FolderRecord,
+  OrganizationFolder,
+  OrganizationMove,
+  OrganizationPreview,
+  OrganizationProgressListener,
+  OrganizationScope,
+  QueryOptions,
+  SaveOrUpdateBookmarkResult
 } from '../types';
 
 type EntityId = string;
@@ -103,15 +115,18 @@ function normalizeBookmarkFolderId(folderId) {
 }
 
 function queueEmbeddingUpsert(bookmarkId: string) {
+  queueEmbeddingUpserts([bookmarkId]);
+}
+
+function queueEmbeddingUpserts(bookmarkIds: string[]) {
   void (async () => {
-    try {
-      const record = await db.bookmarks.get(bookmarkId);
-      if (!record) {
-        return;
+    for (const bookmarkId of bookmarkIds) {
+      try {
+        const record = await db.bookmarks.get(bookmarkId);
+        if (record) await upsertBookmarkEmbedding(normalizeBookmarkRecord(record));
+      } catch (error) {
+        console.error('Error updating embedding index:', error);
       }
-      await upsertBookmarkEmbedding(normalizeBookmarkRecord(record));
-    } catch (error) {
-      console.error('Error updating embedding index:', error);
     }
   })();
 }
@@ -290,16 +305,63 @@ export async function updateBookmark(bookmarkId, updates) {
   }
 }
 
-export async function saveOrUpdateBookmarkByUrl(title, url, folderId, data) {
+async function embedOrganizationTitles(labels: string[], onProgress?: OrganizationProgressListener): Promise<Map<string, number[]>> {
+  const titles = Array.from(new Set(labels.map(label => label.trim()).filter(Boolean)));
+  const vectors = new Map<string, number[]>();
+  if (!titles.length) return vectors;
+
+  onProgress?.({ stage: 'embedding', processed: 0, total: titles.length });
+  const provider = await getEmbeddingProvider(getDefaultSettings());
+  const batchSize = 32;
+  for (let offset = 0; offset < titles.length; offset += batchSize) {
+    const batch = titles.slice(offset, offset + batchSize);
+    const result = await provider.embedTexts(batch);
+    if (result.vectors.length !== batch.length
+      || result.vectors.some(vector => !vector.length || vector.length !== result.dimensions
+        || vector.some(value => !Number.isFinite(value)))) {
+      throw new Error('The local model returned invalid title embeddings.');
+    }
+    batch.forEach((title, index) => vectors.set(title, result.vectors[index]));
+    onProgress?.({ stage: 'embedding', processed: offset + batch.length, total: titles.length });
+  }
+  return vectors;
+}
+
+async function suggestFolderForNewBookmark(title: string, url: string): Promise<FolderRecord | undefined> {
+  if (!title.trim() || await db.bookmarks.where('url').equals(url).first()) return;
+  const folders = await db.folders.toArray();
+  if (!folders.length) return;
+
   try {
-    const result = await db.transaction('rw', db.bookmarks, db.icons, async () => {
+    const vectors = await embedOrganizationTitles([title, ...folders.map(folder => folder.name)]);
+    return findBestFolder(title, folders, vectors);
+  } catch (error) {
+    console.warn('Could not automatically organize the new bookmark:', error);
+  }
+}
+
+export async function saveOrUpdateBookmarkByUrl(
+  title: string, url: string, folderId: string | null, data, options: { autoPlace?: boolean } = {}
+): Promise<SaveOrUpdateBookmarkResult> {
+  try {
+    const autoPlace = options.autoPlace === true && folderId == null;
+    const suggestion = autoPlace ? await suggestFolderForNewBookmark(title, url) : undefined;
+    const result = await db.transaction('rw', db.bookmarks, db.icons, db.folders, async (): Promise<SaveOrUpdateBookmarkResult> => {
       const now = Date.now();
       const normalizedIcon = normalizeIconInput(data);
-      const normalizedFolderId = normalizeBookmarkFolderId(folderId);
       const bookmark = await db.bookmarks
         .where('url')
         .equals(url)
         .first();
+      let normalizedFolderId = normalizeBookmarkFolderId(folderId);
+      if (autoPlace) {
+        if (bookmark) {
+          normalizedFolderId = bookmark.folderId ?? null;
+        } else if (suggestion) {
+          const current = await db.folders.get(suggestion.id);
+          if (current?.name === suggestion.name) normalizedFolderId = current.id;
+        }
+      }
 
       if (!bookmark) {
         const iconId = await getOrCreateIconId(normalizedIcon);
@@ -320,7 +382,8 @@ export async function saveOrUpdateBookmarkByUrl(title, url, folderId, data) {
 
         return {
           bookmarkId,
-          action: 'created'
+          action: 'created',
+          folderId: normalizedFolderId
         };
       }
 
@@ -359,7 +422,8 @@ export async function saveOrUpdateBookmarkByUrl(title, url, folderId, data) {
 
       return {
         bookmarkId: bookmark.id,
-        action: 'updated'
+        action: 'updated',
+        folderId: normalizedFolderId
       };
     });
     queueEmbeddingUpsert(result.bookmarkId);
@@ -368,6 +432,128 @@ export async function saveOrUpdateBookmarkByUrl(title, url, folderId, data) {
     console.error('Error saving or updating bookmark by url:', error);
     throw error;
   }
+}
+
+async function readOrganizationSnapshot(scope: OrganizationScope) {
+  const [folders, bookmarks] = await Promise.all([db.folders.toArray(), db.bookmarks.toArray()]);
+  return { folders, sources: getOrganizationSources(scope, folders, bookmarks) };
+}
+
+export async function previewAutoOrganization(
+  scope: OrganizationScope, allowNewFolders = false, onProgress?: OrganizationProgressListener
+): Promise<OrganizationPreview> {
+  onProgress?.({ stage: 'reading' });
+  const { folders, sources } = await db.transaction('r', db.folders, db.bookmarks, () => readOrganizationSnapshot(scope));
+  const labels = (folders.length > 0 || (allowNewFolders && sources.length >= 2)) && sources.some(source => source.label.trim())
+    ? [...folders.map(folder => folder.name), ...sources.map(source => source.label)]
+    : [];
+  const vectors = await embedOrganizationTitles(labels, onProgress);
+  return buildOrganizationPreview(scope, folders, sources, vectors, allowNewFolders, onProgress);
+}
+
+export async function applyAutoOrganization(
+  scope: OrganizationScope, revision: string, moves: Pick<OrganizationMove, 'kind' | 'id' | 'destination'>[],
+  newFolders: OrganizationFolder[], onProgress?: OrganizationProgressListener
+): Promise<number> {
+  if (!moves.length) return 0;
+
+  onProgress?.({ stage: 'validating' });
+  const movedBookmarks = await db.transaction('rw', db.folders, db.bookmarks, async () => {
+    const { folders, sources } = await readOrganizationSnapshot(scope);
+    if (organizationRevision(folders, sources) !== revision) {
+      throw new Error('Bookmarks or folders changed. Refresh the preview before applying moves.');
+    }
+
+    const byId = new Map(folders.map(folder => [folder.id, folder]));
+    const bySource = new Map(sources.map(source => [`${source.kind}:${source.id}`, source]));
+    const byGroup = new Map(newFolders.map(folder => [folder.key, folder]));
+    const movingFolders = new Set(moves.filter(move => move.kind === 'folder').map(move => move.id));
+    const seen = new Set<string>();
+    const usedGroups = new Set<string>();
+    const occupied = new Set(folders.map(folder => folderNameKey(folder.parentId ?? null, folder.name)));
+
+    if (byGroup.size !== newFolders.length || newFolders.some(folder => folder.parentId !== scope.folderId || !folder.name.trim())) {
+      throw new Error('Each new folder needs a name and a valid location.');
+    }
+
+    function reserveFolderName(parentId: string | null, name: string) {
+      const key = folderNameKey(parentId, name);
+      if (occupied.has(key)) throw new Error(`A folder named "${name}" already exists in that location.`);
+      occupied.add(key);
+    }
+
+    for (const move of moves) {
+      const sourceKey = `${move.kind}:${move.id}`;
+      const source = bySource.get(sourceKey);
+      if (!source || seen.has(sourceKey)) throw new Error('A selected item is missing or repeated.');
+      seen.add(sourceKey);
+
+      let parentId: string | null;
+      if ('folderId' in move.destination) {
+        parentId = move.destination.folderId;
+        if (!byId.has(parentId) || source.parentId === parentId) throw new Error('A move has an invalid destination.');
+      } else {
+        const folder = byGroup.get(move.destination.newFolderKey);
+        if (!folder) throw new Error('A proposed folder is missing.');
+        parentId = folder.parentId;
+        if (!usedGroups.has(folder.key)) reserveFolderName(parentId, folder.name);
+        usedGroups.add(folder.key);
+      }
+      if (folderLineage(parentId, byId).some(folder => movingFolders.has(folder.id))) {
+        throw new Error('A destination is inside a folder being moved. Review your selection.');
+      }
+      if (source.kind === 'folder') {
+        const destinationKey = 'folderId' in move.destination
+          ? folderNameKey(parentId, source.label)
+          : JSON.stringify(['new', move.destination.newFolderKey, source.label.trim().toLowerCase()]);
+        if (occupied.has(destinationKey)) throw new Error(`A folder named "${source.label}" already exists in that location.`);
+        occupied.add(destinationKey);
+      }
+    }
+
+    const total = usedGroups.size + moves.length;
+    let processed = 0;
+    let lastUpdate = Date.now();
+    function reportMove() {
+      processed += 1;
+      if (processed === total || Date.now() - lastUpdate >= 100) {
+        onProgress?.({ stage: 'moving', processed, total });
+        lastUpdate = Date.now();
+      }
+    }
+    onProgress?.({ stage: 'moving', processed, total });
+    const createdIds = new Map<string, string>();
+    for (const key of usedGroups) {
+      const folder = byGroup.get(key);
+      const created = await createFolder(folder.name, folder.parentId);
+      createdIds.set(key, created.id);
+      reportMove();
+    }
+
+    const now = Date.now();
+    const updatedBookmarks: string[] = [];
+    const nextBookmarkOrders = new Map<string, number>();
+    const nextFolderOrders = new Map<string, number>();
+    for (const move of moves) {
+      const targetId = 'folderId' in move.destination ? move.destination.folderId : createdIds.get(move.destination.newFolderKey);
+      if (move.kind === 'folder') {
+        const customOrder = nextFolderOrders.get(targetId) ?? await getNextFolderCustomOrder(targetId);
+        await db.folders.update(move.id, { parentId: targetId, customOrder, updatedAt: now });
+        nextFolderOrders.set(targetId, customOrder + 1);
+      } else {
+        const customOrder = nextBookmarkOrders.get(targetId) ?? await getNextBookmarkCustomOrder(targetId);
+        await db.bookmarks.update(move.id, { folderId: targetId, customOrder, updatedAt: now });
+        nextBookmarkOrders.set(targetId, customOrder + 1);
+        updatedBookmarks.push(move.id);
+      }
+      reportMove();
+    }
+    onProgress?.({ stage: 'saving' });
+    return updatedBookmarks;
+  });
+
+  if (movedBookmarks.length) queueEmbeddingUpserts(movedBookmarks);
+  return moves.length;
 }
 
 export async function deleteBookmark(bookmarkId) {

@@ -79,5 +79,5 @@ test('Firefox manifest loads background imports as modules; content script is cl
   const manifest = JSON.parse(readFileSync(new URL('../manifest.firefox.json', import.meta.url)));
   assert.equal(manifest.background.type, 'module');
   assert.ok(manifest.commands['toggle-sidebar']);
-  new vm.Script(readFileSync(new URL('../dist/shortcutListener.js', import.meta.url), 'utf8'));
+  new vm.Script(readFileSync(new URL(`../dist/firefox/${manifest.content_scripts[0].js[0]}`, import.meta.url), 'utf8'));
 });
