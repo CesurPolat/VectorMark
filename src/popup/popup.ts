@@ -236,18 +236,3 @@ function markAsSaved(): void {
   chrome.action.setBadgeText({ text: " " });
   chrome.action.setBadgeBackgroundColor({ color: "#7af93b" });
 }
-
-  // Script çalıştır
-  /* 
-  chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: () => (document.body.style.backgroundColor = "lightblue")
-  }); 
-  */
-
-  // Yer imlecinleri al
-  /* 
-  chrome.bookmarks.getTree((bookmarkTreeNodes) => {
-    console.log(bookmarkTreeNodes);
-  }); 
-  */

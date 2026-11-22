@@ -3,6 +3,7 @@ import { DEFAULT_POPUP_SHORTCUT, DEFAULT_SIDE_PANEL_SHORTCUT, normalizeShortcut 
 
 const DEFAULT_SETTINGS: Settings = {
   openInNewTab: false,
+  autoClassifyNewBookmarks: true,
   sidePanelShortcut: DEFAULT_SIDE_PANEL_SHORTCUT,
   popupShortcut: DEFAULT_POPUP_SHORTCUT,
   pageSize: 40,
@@ -50,6 +51,7 @@ function normalizeSettings(raw: PartialSettingsInput = {}): Settings {
 
   return {
     openInNewTab: raw.openInNewTab === true,
+    autoClassifyNewBookmarks: raw.autoClassifyNewBookmarks !== false,
     sidePanelShortcut: normalizeShortcut(raw.sidePanelShortcut),
     popupShortcut: normalizeShortcut(raw.popupShortcut, DEFAULT_POPUP_SHORTCUT),
     pageSize: clampPageSize(raw.pageSize),
@@ -84,6 +86,7 @@ export async function getSettings(): Promise<Settings> {
     storage.get([
       SETTINGS_STORAGE_KEY,
       'openInNewTab',
+      'autoClassifyNewBookmarks',
       'sidePanelShortcut',
       'popupShortcut',
       'pageSize',
@@ -148,6 +151,7 @@ export async function updateSettings(partialSettings: PartialSettingsInput): Pro
       [SETTINGS_STORAGE_KEY]: merged,
       // Keep legacy keys for backward compatibility.
       openInNewTab: merged.openInNewTab,
+      autoClassifyNewBookmarks: merged.autoClassifyNewBookmarks,
       sidePanelShortcut: merged.sidePanelShortcut,
       popupShortcut: merged.popupShortcut,
       pageSize: merged.pageSize,

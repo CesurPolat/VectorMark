@@ -41,6 +41,7 @@ export default defineConfig({
                 popup: resolve(__dirname, 'src/popup/popup.html'),
                 sidepanel: resolve(__dirname, 'src/sidepanel/sidepanel.html'),
                 settings: resolve(__dirname, 'src/settings/settings.html'),
+                organizationWorker: resolve(__dirname, 'src/services/organizationWorker.ts'),
                 background: resolve(__dirname, 'src/background.js'),
                 shortcutListener: resolve(__dirname, 'src/content/shortcut-listener.ts'),
             },

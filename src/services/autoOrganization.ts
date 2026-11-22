@@ -10,7 +10,8 @@ export type OrganizationSource = {
   label: string;
   parentId: string | null;
 };
-export type TitleVectors = ReadonlyMap<string, number[]>;
+export type TitleVectors = ReadonlyMap<string, ArrayLike<number>>;
+type TitleSimilarity = (left: string, right: string) => number;
 
 const MIN_FOLDER_SCORE = 0.55;
 const MIN_FOLDER_MARGIN = 0.08;
@@ -56,36 +57,91 @@ export function organizationRevision(folders: FolderRecord[], sources: Organizat
   ]);
 }
 
-function similarity(left: string, right: string, vectors: TitleVectors): number {
-  const a = vectors.get(left.trim());
-  const b = vectors.get(right.trim());
-  if (!a?.length || a.length !== b?.length) return -Infinity;
-
-  let dot = 0;
-  let aSquared = 0;
-  let bSquared = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    dot += a[i] * b[i];
-    aSquared += a[i] * a[i];
-    bSquared += b[i] * b[i];
+function createSimilarity(vectors: TitleVectors): TitleSimilarity {
+  const norms = new Map<ArrayLike<number>, number>();
+  function norm(vector: ArrayLike<number>) {
+    const cached = norms.get(vector);
+    if (cached !== undefined) return cached;
+    let sum = 0;
+    for (let i = 0; i < vector.length; i += 1) sum += vector[i] * vector[i];
+    const result = Math.sqrt(sum);
+    norms.set(vector, result);
+    return result;
   }
-  return aSquared > 0 && bSquared > 0 ? dot / Math.sqrt(aSquared * bSquared) : -Infinity;
+
+  return (left, right) => {
+    const a = vectors.get(left.trim());
+    const b = vectors.get(right.trim());
+    if (!a?.length || a.length !== b?.length) return -Infinity;
+    const denominator = norm(a) * norm(b);
+    if (!(denominator > 0)) return -Infinity;
+    if (a === b) return 1;
+    let dot = 0;
+    for (let i = 0; i < a.length; i += 1) dot += a[i] * b[i];
+    return dot / denominator;
+  };
 }
 
 export function findBestFolder(
   label: string, candidates: FolderRecord[], vectors: TitleVectors, currentFolder?: FolderRecord
 ): FolderRecord | undefined {
-  const matches = candidates.map(folder => ({ folder, score: similarity(label, folder.name, vectors) }))
-    .sort((a, b) => b.score - a.score);
-  const [best, next] = matches;
-  const baseline = currentFolder ? similarity(label, currentFolder.name, vectors) : -Infinity;
-  if (best?.score >= MIN_FOLDER_SCORE && best.score - Math.max(next?.score ?? -Infinity, baseline) >= MIN_FOLDER_MARGIN) {
-    return best.folder;
+  return selectBestFolder(label, candidates, createSimilarity(vectors), currentFolder);
+}
+
+function selectBestFolder(
+  label: string, candidates: FolderRecord[], similarity: TitleSimilarity, currentFolder?: FolderRecord
+): FolderRecord | undefined {
+  let best: FolderRecord | undefined;
+  let bestScore = -Infinity;
+  let secondScore = -Infinity;
+  for (const folder of candidates) {
+    const score = similarity(label, folder.name);
+    if (score > bestScore) {
+      best = folder;
+      secondScore = bestScore;
+      bestScore = score;
+    } else if (score > secondScore) {
+      secondScore = score;
+    }
+  }
+  const baseline = currentFolder ? similarity(label, currentFolder.name) : -Infinity;
+  if (bestScore >= MIN_FOLDER_SCORE && bestScore - Math.max(secondScore, baseline) >= MIN_FOLDER_MARGIN) {
+    return best;
   }
 }
 
 export function folderNameKey(parentId: string | null, name: string): string {
   return JSON.stringify([parentId, name.trim().toLowerCase()]);
+}
+
+interface TitleGroup {
+  members: OrganizationSource[];
+  titles: Map<string, { count: number; score: number }>;
+  folderNames: Set<string>;
+}
+
+function addToTitleGroup(group: TitleGroup, source: OrganizationSource, similarity: TitleSimilarity): boolean {
+  const title = source.label.trim();
+  const folderName = title.toLowerCase();
+  if (source.kind === 'folder' && group.folderNames.has(folderName)) return false;
+
+  let pairScores: number[] | undefined;
+  let total = similarity(title, title);
+  for (const [other, stats] of group.titles) {
+    const score = similarity(other, title);
+    if (!(score >= MIN_GROUP_SCORE)) return false;
+    (pairScores ??= []).push(score);
+    total += score * stats.count;
+  }
+
+  let index = 0;
+  for (const stats of group.titles.values()) stats.score += pairScores[index++];
+  const existing = group.titles.get(title);
+  if (existing) existing.count += 1;
+  else group.titles.set(title, { count: 1, score: total });
+  group.members.push(source);
+  if (source.kind === 'folder') group.folderNames.add(folderName);
+  return true;
 }
 
 export async function buildOrganizationPreview(
@@ -100,6 +156,7 @@ export async function buildOrganizationPreview(
   const moves: OrganizationMove[] = [];
   const newFolders: OrganizationFolder[] = [];
   const unmatched: OrganizationSource[] = [];
+  const similarity = createSimilarity(vectors);
   const lineage = (id: string | null) => lineages.get(id) ?? [];
   const path = (id: string | null) => lineage(id).map(folder => folder.name).reverse();
   let lastUpdate = Date.now();
@@ -138,19 +195,19 @@ export async function buildOrganizationPreview(
       && !lineage(folder.id).some(ancestor => movingFolders.has(ancestor.id) || ancestor.id === source.id)
       && (source.kind === 'bookmark' || !occupiedNames.has(folderNameKey(folder.id, source.label))));
     const current = byId.get(source.parentId);
-    const match = findBestFolder(source.label, candidates, vectors, current);
+    const match = selectBestFolder(source.label, candidates, similarity, current);
 
     if (match) {
       addMove(source, { folderId: match.id }, path(match.id), match.id);
       if (source.kind === 'folder') occupiedNames.add(folderNameKey(match.id, source.label));
-    } else if (allowNewFolders && (!current || similarity(source.label, current.name, vectors) < MIN_FOLDER_SCORE)) {
+    } else if (allowNewFolders && (!current || similarity(source.label, current.name) < MIN_FOLDER_SCORE)) {
       unmatched.push(source);
     }
   }
   onProgress?.({ stage: 'matching', processed: sources.length, total: sources.length });
 
   const groupAncestors = lineage(scope.folderId);
-  const groups: OrganizationSource[][] = [];
+  const groups: TitleGroup[] = [];
   if (unmatched.length >= 2 && !groupAncestors.some(folder => movingFolders.has(folder.id))) {
     await reportAndYield('grouping', 0, unmatched.length);
     for (let index = 0; index < unmatched.length; index += 1) {
@@ -158,35 +215,34 @@ export async function buildOrganizationPreview(
       const source = unmatched[index];
       if (source.kind === 'folder' && (requiredAncestors.has(source.id)
         || groupAncestors.some(folder => folder.id === source.id))) continue;
-      const group = groups.find(items => items.every(item => similarity(item.label, source.label, vectors) >= MIN_GROUP_SCORE
-        && (item.kind !== 'folder' || source.kind !== 'folder'
-          || folderNameKey(null, item.label) !== folderNameKey(null, source.label))));
-      if (group) group.push(source);
-      else groups.push([source]);
+      if (!groups.some(group => addToTitleGroup(group, source, similarity))) {
+        const group: TitleGroup = { members: [], titles: new Map(), folderNames: new Set() };
+        addToTitleGroup(group, source, similarity);
+        groups.push(group);
+      }
     }
     onProgress?.({ stage: 'grouping', processed: unmatched.length, total: unmatched.length });
   }
 
   onProgress?.({ stage: 'preparing' });
   if (onProgress) await yieldToUi();
-  for (const group of groups.filter(items => items.length >= 2)) {
-    let representative = group[0];
+  for (const group of groups) {
+    if (group.members.length < 2) continue;
+    if (shouldReport()) await yieldToUi();
+    let label = '';
     let bestScore = -Infinity;
-    for (const source of group) {
-      if (shouldReport()) await yieldToUi();
-      const score = group.reduce((sum, other) => sum + similarity(source.label, other.label, vectors), 0);
-      if (score > bestScore) {
-        representative = source;
-        bestScore = score;
+    for (const [title, stats] of group.titles) {
+      if (stats.score > bestScore) {
+        label = title;
+        bestScore = stats.score;
       }
     }
-    const label = representative.label.trim();
     let name = label;
     for (let suffix = 2; occupiedNames.has(folderNameKey(scope.folderId, name)); suffix += 1) name = `${label} (${suffix})`;
     occupiedNames.add(folderNameKey(scope.folderId, name));
     const key = `group-${newFolders.length + 1}`;
     newFolders.push({ key, name, parentId: scope.folderId });
-    for (const source of group) {
+    for (const source of group.members) {
       addMove(source, { newFolderKey: key }, [...path(scope.folderId), name], scope.folderId);
     }
   }

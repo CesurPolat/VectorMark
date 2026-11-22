@@ -5,12 +5,13 @@ import {
   resolveBookmarkIconPayload,
   resolveBookmarkIconData
 } from './iconService';
-import { getDefaultSettings, getSettings } from './settingsService';
-import { getEmbeddingProvider } from './embeddingService';
+import { getSettings } from './settingsService';
 import {
-  buildOrganizationPreview, findBestFolder, folderLineage, folderNameKey,
+  findBestFolder, folderLineage, folderNameKey,
   getOrganizationSources, organizationRevision
 } from './autoOrganization';
+import { embedOrganizationTitles } from './organizationEmbeddings';
+import { analyzeOrganization } from './organizationWorkerClient';
 import {
   upsertBookmarkEmbedding,
   deleteBookmarkEmbedding,
@@ -305,30 +306,9 @@ export async function updateBookmark(bookmarkId, updates) {
   }
 }
 
-async function embedOrganizationTitles(labels: string[], onProgress?: OrganizationProgressListener): Promise<Map<string, number[]>> {
-  const titles = Array.from(new Set(labels.map(label => label.trim()).filter(Boolean)));
-  const vectors = new Map<string, number[]>();
-  if (!titles.length) return vectors;
-
-  onProgress?.({ stage: 'embedding', processed: 0, total: titles.length });
-  const provider = await getEmbeddingProvider(getDefaultSettings());
-  const batchSize = 32;
-  for (let offset = 0; offset < titles.length; offset += batchSize) {
-    const batch = titles.slice(offset, offset + batchSize);
-    const result = await provider.embedTexts(batch);
-    if (result.vectors.length !== batch.length
-      || result.vectors.some(vector => !vector.length || vector.length !== result.dimensions
-        || vector.some(value => !Number.isFinite(value)))) {
-      throw new Error('The local model returned invalid title embeddings.');
-    }
-    batch.forEach((title, index) => vectors.set(title, result.vectors[index]));
-    onProgress?.({ stage: 'embedding', processed: offset + batch.length, total: titles.length });
-  }
-  return vectors;
-}
-
 async function suggestFolderForNewBookmark(title: string, url: string): Promise<FolderRecord | undefined> {
   if (!title.trim() || await db.bookmarks.where('url').equals(url).first()) return;
+  if (!(await getSettings()).autoClassifyNewBookmarks) return;
   const folders = await db.folders.toArray();
   if (!folders.length) return;
 
@@ -440,15 +420,26 @@ async function readOrganizationSnapshot(scope: OrganizationScope) {
 }
 
 export async function previewAutoOrganization(
-  scope: OrganizationScope, allowNewFolders = false, onProgress?: OrganizationProgressListener
+  scope: OrganizationScope, allowNewFolders = false, previewId = crypto.randomUUID(), onProgress?: OrganizationProgressListener
 ): Promise<OrganizationPreview> {
-  onProgress?.({ stage: 'reading' });
-  const { folders, sources } = await db.transaction('r', db.folders, db.bookmarks, () => readOrganizationSnapshot(scope));
-  const labels = (folders.length > 0 || (allowNewFolders && sources.length >= 2)) && sources.some(source => source.label.trim())
-    ? [...folders.map(folder => folder.name), ...sources.map(source => source.label)]
-    : [];
-  const vectors = await embedOrganizationTitles(labels, onProgress);
-  return buildOrganizationPreview(scope, folders, sources, vectors, allowNewFolders, onProgress);
+  const controller = new AbortController();
+  cancelAutoOrganizationPreview(previewId);
+  organizationPreviews.set(previewId, controller);
+  try {
+    onProgress?.({ stage: 'reading' });
+    const [folders, bookmarks] = await db.transaction('r', db.folders, db.bookmarks, () =>
+      Promise.all([db.folders.toArray(), db.bookmarks.toArray()]));
+    const titles = bookmarks.map(({ id, title, folderId }) => ({ id, title, folderId }));
+    return await analyzeOrganization({ scope, folders, bookmarks: titles, allowNewFolders }, controller.signal, onProgress);
+  } finally {
+    if (organizationPreviews.get(previewId) === controller) organizationPreviews.delete(previewId);
+  }
+}
+
+const organizationPreviews = new Map<string, AbortController>();
+
+export function cancelAutoOrganizationPreview(previewId: string) {
+  organizationPreviews.get(previewId)?.abort();
 }
 
 export async function applyAutoOrganization(

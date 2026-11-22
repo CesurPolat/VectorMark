@@ -6,6 +6,7 @@ export type EmbeddingProvider = 'local' | 'openai';
 
 export interface Settings {
   openInNewTab: boolean;
+  autoClassifyNewBookmarks: boolean;
   sidePanelShortcut: string;
   popupShortcut: string;
   pageSize: number;
@@ -116,7 +117,7 @@ export interface OrganizationPreview {
 
 export type OrganizationProgress =
   | { stage: 'reading' | 'preparing' | 'validating' | 'saving' }
-  | { stage: 'embedding' | 'matching' | 'grouping' | 'moving'; processed: number; total: number };
+  | { stage: 'embedding' | 'matching' | 'grouping' | 'rendering' | 'moving'; processed: number; total: number };
 
 export type OrganizationProgressListener = (progress: OrganizationProgress) => void;
 

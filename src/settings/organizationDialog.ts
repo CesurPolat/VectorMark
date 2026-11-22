@@ -1,4 +1,4 @@
-import { applyAutoOrganization, previewAutoOrganization } from '../services/dbService';
+import { applyAutoOrganization, cancelAutoOrganizationPreview, previewAutoOrganization } from '../services/dbService';
 import type { OrganizationMove, OrganizationPreview, OrganizationProgress, OrganizationScope } from '../types';
 
 const rootLabel = 'All Bookmarks';
@@ -8,6 +8,7 @@ const phases = {
   matching: { label: 'Matching items to existing folders…', start: 75, end: 92 },
   grouping: { label: 'Looking for groups for new folders…', start: 92, end: 98 },
   preparing: { label: 'Preparing the preview…', start: 98, end: 98 },
+  rendering: { label: 'Displaying proposed moves…', start: 98, end: 99 },
   validating: { label: 'Checking selected moves…', start: 0, end: 0 },
   moving: { label: 'Creating folders and moving items…', start: 15, end: 98 },
   saving: { label: 'Saving your changes…', start: 98, end: 98 }
@@ -48,7 +49,7 @@ export function bindOrganizationDialog(onApplied: () => void) {
   const rows = new Map<OrganizationMove, HTMLInputElement>();
   const names = new Map<string, HTMLInputElement>();
   let preview: OrganizationPreview | undefined;
-  let request = 0;
+  let activePreviewId: string | undefined;
   let loadingPreview = false;
   let applying = false;
   let needsRefresh = false;
@@ -122,11 +123,27 @@ export function bindOrganizationDialog(onApplied: () => void) {
     return checkbox;
   }
 
-  function renderPreview(result: OrganizationPreview) {
+  async function renderPreview(result: OrganizationPreview, isCurrent: () => boolean, report: (event: OrganizationProgress) => void) {
+    const total = result.moves.length;
+    let rendered = 0;
+    const batchSize = 64;
+
+    async function reportRows() {
+      report({ stage: 'rendering', processed: rendered, total });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    if (total > batchSize) await reportRows();
+    if (!isCurrent()) return;
     const groupedMoves = new Map<string, OrganizationMove[]>();
     for (const move of result.moves) {
       if ('folderId' in move.destination) {
         appendMove(list, move);
+        rendered += 1;
+        if (rendered % batchSize === 0) {
+          await reportRows();
+          if (!isCurrent()) return;
+        }
       } else {
         const key = move.destination.newFolderKey;
         if (!groupedMoves.has(key)) groupedMoves.set(key, []);
@@ -137,51 +154,64 @@ export function bindOrganizationDialog(onApplied: () => void) {
       const group = document.createElement('fieldset');
       group.className = 'vm-organize-group';
       const label = document.createElement('label');
-      label.className = 'label';
+      label.className = 'vm-field-label';
       label.textContent = 'New folder name';
       const name = document.createElement('input');
       name.type = 'text';
-      name.className = 'input is-small';
+      name.className = 'vm-settings-input';
       name.value = folder.name;
       label.append(name);
       group.append(label);
       names.set(folder.key, name);
-      const checkboxes = groupedMoves.get(folder.key).map(move => appendMove(group, move, name));
+      const checkboxes: HTMLInputElement[] = [];
+      list.append(group);
+      for (const move of groupedMoves.get(folder.key)) {
+        checkboxes.push(appendMove(group, move, name));
+        rendered += 1;
+        if (rendered % batchSize === 0) {
+          await reportRows();
+          if (!isCurrent()) return;
+        }
+      }
       group.addEventListener('change', () => {
         name.disabled = !checkboxes.some(checkbox => checkbox.checked);
         syncControls();
       });
       name.addEventListener('input', syncControls);
-      list.append(group);
     }
   }
 
   async function loadPreview() {
-    const current = ++request;
+    const current = crypto.randomUUID();
+    activePreviewId = current;
     loadingPreview = true;
     preview = undefined;
     needsRefresh = false;
     rows.clear();
     names.clear();
     list.replaceChildren();
-    const isCurrent = () => current === request && dialog.open;
+    list.inert = true;
+    const isCurrent = () => current === activePreviewId && dialog.open;
     const report = createProgressReporter(isCurrent);
     report({ stage: 'reading' });
     syncControls();
     try {
-      const result = await previewAutoOrganization(scope, allowNewFolders.checked, report);
+      const result = await previewAutoOrganization(scope, allowNewFolders.checked, current, report);
+      if (!isCurrent()) return;
+      await renderPreview(result, isCurrent, report);
       if (!isCurrent()) return;
       preview = result;
       status.textContent = result.moves.length
         ? 'Review the proposed moves and select the ones to apply.'
         : 'No moves found.';
-      renderPreview(result);
     } catch (error) {
       if (!isCurrent()) return;
       status.textContent = error instanceof Error ? error.message : 'Could not generate an organization preview.';
     } finally {
       if (isCurrent()) {
+        activePreviewId = undefined;
         loadingPreview = false;
+        list.inert = false;
         syncControls();
       }
     }
@@ -194,15 +224,22 @@ export function bindOrganizationDialog(onApplied: () => void) {
   });
   refresh.addEventListener('click', () => void loadPreview());
 
+  function abortActivePreview() {
+    const id = activePreviewId;
+    activePreviewId = undefined;
+    if (id) void Promise.resolve(cancelAutoOrganizationPreview(id)).catch(() => {});
+  }
+
   function cancelPreview() {
     if (applying) return;
-    request += 1;
+    abortActivePreview();
     loadingPreview = false;
     dialog.close();
     syncControls();
   }
 
   cancel.addEventListener('click', cancelPreview);
+  window.addEventListener('pagehide', abortActivePreview);
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
     cancelPreview();

@@ -69,7 +69,6 @@
   "permissions": [
     "activeTab",
     "tabs",
-    "scripting",
     "bookmarks",
     "webNavigation",
     "storage"

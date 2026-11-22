@@ -40,6 +40,7 @@ import type {
 interface SettingsPageState {
   settingsBusy: boolean;
   openInNewTab: boolean;
+  autoClassifyNewBookmarks: boolean;
   sidePanelShortcut: string;
   popupShortcut: string;
   pageSize: number;
@@ -60,6 +61,7 @@ interface SettingsPageState {
 const state: SettingsPageState = {
   settingsBusy: false,
   openInNewTab: true,
+  autoClassifyNewBookmarks: true,
   sidePanelShortcut: DEFAULT_SIDE_PANEL_SHORTCUT,
   popupShortcut: DEFAULT_POPUP_SHORTCUT,
   pageSize: 40,
@@ -78,7 +80,9 @@ const state: SettingsPageState = {
 };
 
 let $status;
+let $feedback;
 let $openNewTabToggle;
+let $autoClassifyBookmarksToggle;
 let $sidePanelShortcutInput;
 let $sidePanelShortcutResetBtn;
 let $pageSizeSelect;
@@ -111,12 +115,13 @@ $(document).ready(async () => {
     void chrome.runtime.sendMessage({ type: 'vectormark-organization-applied' }).catch(() => {});
   });
   await loadSettings();
-  setStatus('Settings ready.', false);
 });
 
 function cacheDom() {
   $status = $('#settings-status');
+  $feedback = $('#settings-feedback');
   $openNewTabToggle = $('#open-new-tab-toggle');
+  $autoClassifyBookmarksToggle = $('#auto-classify-bookmarks-toggle');
   $sidePanelShortcutInput = $('#side-panel-shortcut-input');
   $sidePanelShortcutResetBtn = $('#side-panel-shortcut-reset-btn');
   $pageSizeSelect = $('#page-size-select');
@@ -146,6 +151,22 @@ function cacheDom() {
 function bindEvents() {
   $closePageBtn.on('click', () => {
     window.close();
+  });
+  $('#settings-feedback-dismiss').on('click', () => setStatus('', false));
+
+  $autoClassifyBookmarksToggle.on('change', async () => {
+    const enabled = $autoClassifyBookmarksToggle.prop('checked') === true;
+    $autoClassifyBookmarksToggle.prop('disabled', true);
+    try {
+      const saved = await updateSettings({ autoClassifyNewBookmarks: enabled });
+      state.autoClassifyNewBookmarks = saved.autoClassifyNewBookmarks;
+      setStatus(enabled ? 'Automatic classification enabled.' : 'Automatic classification disabled.', false);
+    } catch (error) {
+      console.error('Error saving automatic classification setting:', error);
+      setStatus('Could not save automatic classification.', true);
+    } finally {
+      $autoClassifyBookmarksToggle.prop('checked', state.autoClassifyNewBookmarks).prop('disabled', false);
+    }
   });
 
   $openNewTabToggle.on('change', async () => {
@@ -337,6 +358,7 @@ async function loadSettings() {
   } catch (error) {
     console.error('Error loading settings:', error);
     applySavedSettings(getDefaultSettings());
+    setStatus('Could not load saved settings.', true);
   }
 
   syncSettingsControls();
@@ -344,6 +366,7 @@ async function loadSettings() {
 
 function applySavedSettings(saved: Settings) {
   state.openInNewTab = saved.openInNewTab;
+  state.autoClassifyNewBookmarks = saved.autoClassifyNewBookmarks;
   state.sidePanelShortcut = normalizeShortcut(saved.sidePanelShortcut);
   state.popupShortcut = normalizeShortcut(saved.popupShortcut, DEFAULT_POPUP_SHORTCUT);
   state.pageSize = saved.pageSize;
@@ -363,6 +386,7 @@ function applySavedSettings(saved: Settings) {
 
 function syncSettingsControls() {
   $openNewTabToggle.prop('checked', state.openInNewTab);
+  $autoClassifyBookmarksToggle.prop('checked', state.autoClassifyNewBookmarks);
   $sidePanelShortcutInput.val(state.sidePanelShortcut);
   $('#popup-shortcut-input').val(state.popupShortcut);
   $pageSizeSelect.val(String(state.pageSize));
@@ -377,12 +401,14 @@ function syncSettingsControls() {
 
 function syncEmbeddingProviderControls() {
   const isOpenAi = state.embeddingProvider === 'openai';
-  $embeddingOpenAiModelInput.prop('disabled', !isOpenAi);
-  $embeddingOpenAiKeyInput.prop('disabled', !isOpenAi);
-  $embeddingLocalModelInput.prop('disabled', isOpenAi);
+  $('#embedding-local-fields').prop('hidden', isOpenAi);
+  $('#embedding-openai-fields').prop('hidden', !isOpenAi);
+  $embeddingOpenAiModelInput.prop('disabled', state.settingsBusy || !isOpenAi);
+  $embeddingOpenAiKeyInput.prop('disabled', state.settingsBusy || !isOpenAi);
+  $embeddingLocalModelInput.prop('disabled', state.settingsBusy || isOpenAi);
 }
 
-function getSettingsPayload(): Settings {
+function getSettingsPayload(): Omit<Settings, 'autoClassifyNewBookmarks'> {
   return {
     openInNewTab: state.openInNewTab,
     sidePanelShortcut: state.sidePanelShortcut,
@@ -411,8 +437,8 @@ async function persistSettings() {
 }
 
 function setStatus(message: string, isError: boolean) {
-  $status.text(message || '');
-  $status.css('color', isError ? '#ffb1b1' : '');
+  $feedback.prop('hidden', !message).toggleClass('is-error', isError);
+  $status.text(message);
 }
 
 function setEmbeddingRebuildProgressVisible(isVisible: boolean) {
@@ -451,9 +477,7 @@ function setSettingsBusy(isBusy) {
   $iconStorageModeSelect.prop('disabled', isBusy);
   $embeddingProviderSelect.prop('disabled', isBusy);
   $semanticSearchToggle.prop('disabled', isBusy);
-  $embeddingLocalModelInput.prop('disabled', isBusy || state.embeddingProvider === 'openai');
-  $embeddingOpenAiModelInput.prop('disabled', isBusy || state.embeddingProvider !== 'openai');
-  $embeddingOpenAiKeyInput.prop('disabled', isBusy || state.embeddingProvider !== 'openai');
+  syncEmbeddingProviderControls();
   $embeddingRebuildBtn.prop('disabled', isBusy);
 }
 
@@ -552,16 +576,16 @@ async function handleDbImportChange(event: JQuery.ChangeEvent) {
 
 async function handleChromeBookmarkImport() {
   setSettingsBusy(true);
-  setStatus('Reading Chrome bookmarks...', false);
+  setStatus('Reading browser bookmarks...', false);
 
   try {
     const tree = await getChromeBookmarkTree();
     const parsed = flattenChromeBookmarkTree(tree);
     const result = await importNormalizedBookmarks(parsed);
-    setStatus(`Chrome import done. Created: ${result.created}, Updated: ${result.updated}, Skipped: ${result.skipped}.`, false);
+    setStatus(`Imported browser bookmarks. Created ${result.created}, updated ${result.updated}, skipped ${result.skipped}.`, false);
   } catch (error) {
-    console.error('Chrome import failed:', error);
-    setStatus(error?.message || 'Chrome import failed.', true);
+    console.error('Browser bookmark import failed:', error);
+    setStatus(error?.message || 'Browser bookmark import failed.', true);
   } finally {
     setSettingsBusy(false);
   }

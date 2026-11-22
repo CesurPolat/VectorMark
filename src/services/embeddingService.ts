@@ -14,6 +14,7 @@ interface EmbeddingProviderClient {
 }
 
 const localExtractorCache = new Map<string, Promise<any>>();
+const extensionUrlPattern = /^(chrome|moz)-extension:/;
 
 function resolveExtensionUrl(path: string): string {
   if (typeof chrome !== 'undefined' && chrome?.runtime?.getURL) {
@@ -28,7 +29,7 @@ function resolveExtensionUrl(path: string): string {
     return path;
   }
 
-  return new URL(`../${path}`, baseHref).href;
+  return new URL(`${extensionUrlPattern.test(baseHref) ? '/' : '../'}${path}`, baseHref).href;
 }
 
 function configureTransformerEnv(settings: Settings): string {
@@ -40,6 +41,15 @@ function configureTransformerEnv(settings: Settings): string {
   env.allowLocalModels = true;
   env.allowRemoteModels = false;
   env.localModelPath = modelRootUrl;
+  if (extensionUrlPattern.test(modelUrl)) {
+    // The browser Cache API only accepts HTTP(S) requests. These files are bundled in the extension.
+    env.useBrowserCache = false;
+    if (typeof document === 'undefined') {
+      // The dedicated worker imports the packaged factory directly under the extension CSP.
+      env.useWasmCache = false;
+      env.backends.onnx.wasm.numThreads = 1;
+    }
+  }
   env.backends.onnx.wasm.wasmPaths = {
     mjs: wasmPath + 'ort-wasm-simd-threaded.jsep.mjs',
     wasm: wasmPath + 'ort-wasm-simd-threaded.jsep.wasm',

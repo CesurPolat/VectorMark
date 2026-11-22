@@ -5,7 +5,9 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const source = readFileSync(new URL('../src/services/autoOrganization.ts', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+}).outputText;
 const context = { exports: {}, setTimeout };
 vm.runInNewContext(compiled, context);
 const { buildOrganizationPreview, findBestFolder, getOrganizationSources, organizationRevision } = context.exports;
@@ -83,4 +85,18 @@ test('keeps destination paths stable and rules out moving folders into their des
   const onlyCooking = { ...root, selectedFolderIds: ['2'] };
   const restricted = await buildOrganizationPreview(onlyCooking, folders, getOrganizationSources(onlyCooking, folders, []), vectors);
   assert.equal(restricted.moves[0].destination.folderId, '1');
+});
+
+test('keeps repeated titles in the group and uses their frequency when naming it', async () => {
+  const bookmarks = [
+    bookmark('00', 'Sourdough tips'),
+    ...Array.from({ length: 256 }, (_, index) => bookmark(`1-${index}`, 'Sourdough recipes')),
+    bookmark('2', 'CSS grid')
+  ];
+  const vectors = new Map([
+    ['Sourdough tips', [1, 0, 0]], ['Sourdough recipes', [0.75, 0.66, 0]], ['CSS grid', [0, 0, 1]]
+  ]);
+  const preview = await buildOrganizationPreview(root, [], getOrganizationSources(root, [], bookmarks), vectors, true);
+  assert.equal(preview.moves.length, 257);
+  assert.equal(preview.newFolders[0]?.name, 'Sourdough recipes');
 });
