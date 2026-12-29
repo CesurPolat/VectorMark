@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "VectorMark",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "VectorMark — Smart bookmark manager that automatically categorizes and organizes your saved websites.",
   "icons": {
     "16": "icons/VectorMarkIcon_16.png",
@@ -26,24 +26,12 @@
   "content_security_policy": {
    "extension_pages":"script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "node_modules/*",
-        "models/*",
-        "veclite/*"
-      ],
-      "matches": ["<all_urls>"]
-    }
-  ],
   "host_permissions": ["<all_urls>"],
   "background": {"service_worker": "background.js", "type": "module" },
   "permissions": [
-    "activeTab",
     "tabs",
     "bookmarks",
     "sidePanel",
-    "webNavigation",
     "storage"
   ]
 }

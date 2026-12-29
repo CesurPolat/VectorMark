@@ -63,26 +63,14 @@ if (isFirefoxSidebar()) {
 }
 
 
-// When url changes, update badge
-chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+// When a tab navigates or changes URL (including SPA history updates), update badge
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!tab?.active) return;
 
-  chrome.tabs.get(details.tabId).then((tab) => {
-    if (tab.active) {
-      badgeUpdate(details.url, " ");// H for History
-    }
-  });
-
-});
-
-// When a new page is loaded, update badge
-chrome.webNavigation.onCommitted.addListener((details) => {
-
-  chrome.tabs.get(details.tabId).then((tab) => {
-    if (tab.active) {
-      badgeUpdate(details.url, " ");// L for Loaded
-    }
-  });
-
+  const nextUrl = changeInfo.url || (changeInfo.status === 'loading' ? tab.url : '');
+  if (nextUrl) {
+    badgeUpdate(nextUrl, " ");
+  }
 });
 
 // When tab is activated, update badge
@@ -90,12 +78,15 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 
   chrome.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
     const activeTab = tabs[0];
-    badgeUpdate(activeTab.url, " ");// A for Activated
+    if (activeTab?.url) {
+      badgeUpdate(activeTab.url, " ");// A for Activated
+    }
   });
 
 });
 
 function badgeUpdate(_url, _status) {
+  if (typeof _url !== 'string') return;
 
   // Only process http, https, file URLs
   if (!(_url.startsWith("http") || _url.startsWith("file"))) return;
